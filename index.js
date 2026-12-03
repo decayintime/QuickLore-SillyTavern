@@ -99,7 +99,15 @@ function bookEntries(name) {
                 await saveWorldInfo(name, data, true);
                 reloadEditor(name);
             });
-            list.append($('<label class="ql-row"></label>').append(box, $('<span></span>').text(title)));
+            box.addClass('ql-switch').attr('aria-label', `Toggle ${title}`);
+
+            const keys = entry.constant ? 'Always on' : (entry.key?.join(', ') || 'No keywords');
+            const peek = $('<details class="ql-peek"></details>').append(
+                $('<summary></summary>').text(title),
+                $('<div class="ql-keys"></div>').text(keys),
+                $('<div class="ql-content"></div>').text(entry.content || '(empty)'),
+            );
+            list.append($('<div class="ql-row"></div>').append(peek, box));
         }
         if (!entries.length) list.text('No entries.');
     });
@@ -157,10 +165,7 @@ async function openQuickLore() {
 }
 
 jQuery(() => {
-    const item = $('<a id="option_quick_lore"><i class="fa-lg fa-solid fa-book-atlas"></i><span>Quick Lore</span></a>');
-    item.on('click', () => {
-        $('#options').hide();
-        openQuickLore();
-    });
-    $('#options .options-content').append(item);
+    const button = $('<div id="quick_lore_button" class="fa-solid fa-feather-pointed interactable" title="Quick Lore" tabindex="0" role="button"></div>');
+    button.on('click', openQuickLore);
+    $('#options_button').after(button);
 });

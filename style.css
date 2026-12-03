@@ -1,8 +1,41 @@
-.quick-lore { text-align: left; }
-.quick-lore label.ql-field { display: block; margin: 12px 0; }
-.quick-lore select { width: 100%; margin-top: 4px; }
+#quick_lore_button { font-size: var(--bottomFormIconSize); cursor: pointer; opacity: .7; }
+#quick_lore_button:hover { opacity: 1; }
+
+.quick-lore { text-align: left; font-size: .95em; }
+.quick-lore h3 { margin: 0 0 12px; }
+.quick-lore h4 { margin: 18px 0 8px; font-size: .75em; letter-spacing: .1em; text-transform: uppercase; opacity: .6; }
+.quick-lore label.ql-field { display: block; margin: 10px 0; }
+.quick-lore .ql-field b { font-size: .8em; font-weight: 600; opacity: .7; }
+.quick-lore select { width: 100%; margin: 4px 0 0; border-radius: 10px; }
+
+.quick-lore > details, .quick-lore .ql-entries > details {
+    margin: 8px 0; padding: 0 12px;
+    border: 1px solid var(--SmartThemeBorderColor); border-radius: 12px;
+    background: rgba(127, 127, 127, .08);
+}
+.quick-lore summary { cursor: pointer; padding: 10px 0; overflow-wrap: anywhere; }
 .quick-lore .ql-global { max-height: 35vh; overflow-y: auto; }
 .quick-lore .ql-global label { display: flex; gap: 8px; align-items: center; padding: 6px 0; overflow-wrap: anywhere; }
-.quick-lore .ql-list { max-height: 45vh; overflow-y: auto; }
-.quick-lore .ql-row { display: flex; gap: 8px; align-items: center; padding: 8px 0; overflow-wrap: anywhere; }
-.quick-lore summary { padding: 8px 0; }
+.quick-lore .ql-list { max-height: 50vh; overflow-y: auto; }
+
+.quick-lore .ql-row { display: flex; gap: 10px; align-items: flex-start; border-top: 1px solid rgba(127, 127, 127, .2); }
+.quick-lore .ql-peek { flex: 1; min-width: 0; }
+.quick-lore .ql-keys { font-size: .8em; opacity: .6; margin-bottom: 6px; overflow-wrap: anywhere; }
+.quick-lore .ql-content {
+    max-height: 30vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+    padding: 8px 10px; margin-bottom: 10px; border-radius: 8px;
+    background: rgba(0, 0, 0, .25); font-size: .9em;
+}
+
+.quick-lore input.ql-switch {
+    appearance: none; -webkit-appearance: none; flex: none; position: relative;
+    width: 36px; height: 20px; margin: 11px 0 0; border: 0; border-radius: 20px;
+    background: rgba(127, 127, 127, .45); cursor: pointer; transition: background .2s;
+}
+.quick-lore input.ql-switch::before {
+    content: ''; display: block; position: absolute; top: 3px; left: 3px;
+    width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff;
+    transform: none; box-shadow: none; clip-path: none; transition: left .2s;
+}
+.quick-lore input.ql-switch:checked { background: #5b9cf6; }
+.quick-lore input.ql-switch:checked::before { left: 19px; transform: none; }
