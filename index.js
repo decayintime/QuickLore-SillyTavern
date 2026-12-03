@@ -1,11 +1,10 @@
 /**
- * Quick Lore — SillyTavern Extension (v1.1.2)
+ * Quick Lore — SillyTavern Extension (v1.2.0)
  *
- * - Shadow DOM isolated UI: 100% immune to heavy SillyTavern CSS themes
- * - Instant open & clean `display: none` teardown on close (zero screen freeze)
- * - Bulletproof World Info loader (`loadWorldInfo` + direct `/api/worldinfo/get` fallback)
- * - Key-safe entry parser (handles entries with or without `.uid` / `.comment`)
- * - Lives in Chat Options (☰) & Extensions (✨) menus
+ * - Completely removes the Shadow DOM host on close (`hostEl.remove()`) so it can NEVER freeze the screen
+ * - Fixes Character extra lorebook detection (matches SillyTavern's extensionless `charLore` name)
+ * - Fixes Active Persona detection (reads live `powerUserSettings`, chat-locked persona, selected DOM avatar, and `name1` match)
+ * - Quick-jump chips in the Entries tab for your active Char / Persona / Chat / Global lorebooks
  */
 
 import {
@@ -23,6 +22,8 @@ import { user_avatar } from '../../../personas.js';
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] || c));
 
+const stripExt = (s) => String(s || '').replace(/\.[^/.]+$/, '');
+
 const CLOSE_SVG =
   '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">' +
   '<path d="M18 6 6 18M6 6l12 12"/>' +
@@ -36,7 +37,6 @@ const REFRESH_SVG =
 
 const SHADOW_CSS = `
 :host {
-  all: initial;
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
   color: #f3f4f6;
 }
@@ -53,11 +53,6 @@ const SHADOW_CSS = `
   align-items: center;
   justify-content: center;
   padding: 14px;
-  opacity: 0;
-  transition: opacity 0.14s ease-out;
-}
-.ql-backdrop.open {
-  opacity: 1;
 }
 .ql-sheet {
   width: 100%;
@@ -70,11 +65,6 @@ const SHADOW_CSS = `
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 20px 56px rgba(0, 0, 0, 0.75);
   overflow: hidden;
-  transform: translate3d(0, 12px, 0);
-  transition: transform 0.16s ease-out;
-}
-.ql-backdrop.open .ql-sheet {
-  transform: translate3d(0, 0, 0);
 }
 @media (max-width: 600px) {
   .ql-backdrop {
@@ -290,6 +280,28 @@ const SHADOW_CSS = `
   justify-content: center;
   cursor: pointer;
   flex: none;
+}
+
+/* Quick-Jump Pills in Entries */
+.ql-jump {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #1d2030;
+  color: rgba(255, 255, 255, 0.78);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ql-jump.on {
+  background: #18324a;
+  border-color: #38bdf8;
+  color: #e0f2fe;
 }
 
 /* Controls */
@@ -518,26 +530,8 @@ function getCtx() {
   return SillyTavern.getContext();
 }
 
-function getAllBookNames() {
-  const set = new Set();
-  if (Array.isArray(world_names)) {
-    for (const n of world_names) if (n) set.add(String(n));
-  }
-  const domSel = document.getElementById('world_info');
-  if (domSel && domSel.options) {
-    for (const opt of domSel.options) {
-      const txt = String(opt.text || '').trim();
-      if (txt) set.add(txt);
-    }
-  }
-  const ch = getActiveChar()?.char;
-  if (ch) for (const b of getCharAllBooks(ch)) set.add(b);
-  const pe = getActivePersonaInfo();
-  if (pe?.book) set.add(pe.book);
-  const chatB = getChatBook();
-  if (chatB) set.add(chatB);
-  for (const g of getGlobalBooks()) set.add(g);
-  return [...set].sort((a, b) => a.localeCompare(b));
+function getPU() {
+  return getCtx().powerUserSettings || power_user;
 }
 
 function getActiveChar() {
@@ -548,13 +542,38 @@ function getActiveChar() {
 }
 
 function getCharPrimaryBook(ch) {
-  return String(ch?.data?.extensions?.world || '').trim();
+  const direct = String(
+    ch?.data?.extensions?.world ||
+      ch?.extensions?.world ||
+      ch?.world ||
+      '',
+  ).trim();
+  if (direct) return direct;
+
+  // Fallback to DOM select if character editor has it populated
+  const domVal = String(document.getElementById('character_world')?.value || '').trim();
+  return domVal;
+}
+
+function findCharLoreRecord(ch) {
+  if (!ch || !Array.isArray(world_info?.charLore)) return null;
+  const avatarRaw = String(ch.avatar || '').trim();
+  const avatarBase = stripExt(avatarRaw);
+  const nameRaw = String(ch.name || '').trim();
+  return (
+    world_info.charLore.find(
+      (x) =>
+        x &&
+        (x.name === avatarBase ||
+          x.name === avatarRaw ||
+          (nameRaw && x.name === nameRaw)),
+    ) || null
+  );
 }
 
 function getCharExtraBooks(ch) {
-  if (!ch?.avatar || !Array.isArray(world_info?.charLore)) return [];
-  const rec = world_info.charLore.find((x) => x?.name === ch.avatar);
-  return Array.isArray(rec?.extraBooks) ? [...new Set(rec.extraBooks.filter(Boolean))] : [];
+  const rec = findCharLoreRecord(ch);
+  return Array.isArray(rec?.extraBooks) ? [...new Set(rec.extraBooks.filter(Boolean).map(String))] : [];
 }
 
 function getCharAllBooks(ch) {
@@ -588,9 +607,10 @@ function toggleCharExtraBook(bookName) {
   if (!info) throw new Error('Open a character chat first.');
   const ctx = getCtx();
   if (!Array.isArray(world_info.charLore)) world_info.charLore = [];
-  let rec = world_info.charLore.find((x) => x?.name === info.char.avatar);
+  const keyName = stripExt(info.char.avatar) || info.char.avatar;
+  let rec = findCharLoreRecord(info.char);
   if (!rec) {
-    rec = { name: info.char.avatar, extraBooks: [] };
+    rec = { name: keyName, extraBooks: [] };
     world_info.charLore.push(rec);
   }
   if (!Array.isArray(rec.extraBooks)) rec.extraBooks = [];
@@ -601,7 +621,7 @@ function toggleCharExtraBook(bookName) {
     rec.extraBooks.push(bookName);
   }
   if (!rec.extraBooks.length) {
-    world_info.charLore = world_info.charLore.filter((x) => x?.name !== info.char.avatar);
+    world_info.charLore = world_info.charLore.filter((x) => x !== rec);
   }
   ctx.saveSettingsDebounced?.();
 }
@@ -616,8 +636,11 @@ async function toggleCharAnyBook(bookName) {
     if (extras.length > 0) {
       const [promoted, ...rest] = extras;
       await setCharPrimaryBook(promoted);
-      const rec = world_info.charLore?.find((x) => x?.name === info.char.avatar);
-      if (rec) rec.extraBooks = rest;
+      const rec = findCharLoreRecord(info.char);
+      if (rec) {
+        rec.extraBooks = rest;
+        if (!rest.length) world_info.charLore = world_info.charLore.filter((x) => x !== rec);
+      }
       getCtx().saveSettingsDebounced?.();
     } else {
       await setCharPrimaryBook('');
@@ -633,17 +656,49 @@ async function toggleCharAnyBook(bookName) {
 
 function getActivePersonaInfo() {
   const ctx = getCtx();
-  const avatarId = String(user_avatar || power_user?.default_persona || '').trim();
+  const pu = getPU();
+  const personasMap = pu?.personas || {};
+  const descsMap = pu?.persona_descriptions || {};
+
+  // Check all places SillyTavern can store the currently active persona avatar ID
+  const domSelected =
+    document.querySelector('#user_avatar_block .avatar-container.selected')?.getAttribute('data-avatar-id') ||
+    document.querySelector('#user_avatar_block .avatar-container[is-selected="true"]')?.getAttribute('data-avatar-id') ||
+    '';
+
+  const candidates = [
+    ctx.chatMetadata?.persona,
+    domSelected,
+    user_avatar,
+    pu?.default_persona,
+  ]
+    .map((x) => String(x || '').trim())
+    .filter(Boolean);
+
+  // Also match by active user name (ctx.name1) in case a custom switcher changed personas
+  const currentUserName = String(ctx.name1 || '').trim();
+  if (currentUserName && currentUserName !== '{{user}}') {
+    for (const [avKey, pName] of Object.entries(personasMap)) {
+      if (String(pName || '').trim().toLowerCase() === currentUserName.toLowerCase()) {
+        candidates.unshift(avKey);
+        break;
+      }
+    }
+  }
+
+  const avatarId = candidates.find((id) => id in personasMap || id in descsMap) || candidates[0] || '';
   if (!avatarId) return null;
-  const rawPersona = power_user?.personas?.[avatarId];
-  const fallbackName = String(ctx.name1 || '').trim();
+
+  const rawPersona = personasMap[avatarId];
   const name =
-    (rawPersona && rawPersona !== '{{user}}' ? rawPersona : '') ||
-    (fallbackName && fallbackName !== '{{user}}' ? fallbackName : '') ||
-    avatarId.replace(/\.[^.]+$/, '') ||
+    (rawPersona && rawPersona !== '{{user}}' ? String(rawPersona).trim() : '') ||
+    (currentUserName && currentUserName !== '{{user}}' ? currentUserName : '') ||
+    stripExt(avatarId) ||
     'Persona';
-  const descObj = power_user?.persona_descriptions?.[avatarId];
+
+  const descObj = descsMap[avatarId] || descsMap[stripExt(avatarId)];
   const book = String(descObj?.lorebook || '').trim();
+
   return {
     avatarId,
     name,
@@ -656,8 +711,9 @@ function setPersonaBook(bookName) {
   const p = getActivePersonaInfo();
   if (!p) throw new Error('No active persona found.');
   const ctx = getCtx();
-  power_user.persona_descriptions = power_user.persona_descriptions || {};
-  const existing = power_user.persona_descriptions[p.avatarId] || {
+  const pu = getPU();
+  pu.persona_descriptions = pu.persona_descriptions || {};
+  const existing = pu.persona_descriptions[p.avatarId] || {
     description: '',
     position: 0,
     depth: 2,
@@ -665,7 +721,7 @@ function setPersonaBook(bookName) {
     lorebook: '',
   };
   existing.lorebook = String(bookName || '').trim();
-  power_user.persona_descriptions[p.avatarId] = existing;
+  pu.persona_descriptions[p.avatarId] = existing;
   ctx.saveSettingsDebounced?.();
 }
 
@@ -686,7 +742,7 @@ async function setChatBook(bookName) {
 }
 
 function getGlobalBooks() {
-  return Array.isArray(selected_world_info) ? [...new Set(selected_world_info.filter(Boolean))] : [];
+  return Array.isArray(selected_world_info) ? [...new Set(selected_world_info.filter(Boolean).map(String))] : [];
 }
 
 function toggleGlobalBook(bookName) {
@@ -704,6 +760,30 @@ function toggleGlobalBook(bookName) {
     sel.dispatchEvent(new Event('change', { bubbles: true }));
   }
   ctx.saveSettingsDebounced?.();
+}
+
+function getAllBookNames() {
+  const set = new Set();
+  if (Array.isArray(world_names)) {
+    for (const n of world_names) if (n) set.add(String(n));
+  }
+  for (const selId of ['world_info', 'character_world']) {
+    const domSel = document.getElementById(selId);
+    if (domSel && domSel.options) {
+      for (const opt of domSel.options) {
+        const txt = String(opt.text || '').trim();
+        if (txt && txt !== '--- None ---' && !txt.startsWith('—')) set.add(txt);
+      }
+    }
+  }
+  const ch = getActiveChar()?.char;
+  if (ch) for (const b of getCharAllBooks(ch)) set.add(b);
+  const pe = getActivePersonaInfo();
+  if (pe?.book) set.add(pe.book);
+  const chatB = getChatBook();
+  if (chatB) set.add(chatB);
+  for (const g of getGlobalBooks()) set.add(g);
+  return [...set].sort((a, b) => a.localeCompare(b));
 }
 
 function normalizeEntriesObject(rawData) {
@@ -745,32 +825,30 @@ function getFiringKeysForBook(rawBookData) {
   return firing;
 }
 
-function getAttachedBookSet() {
+function getAttachedQuickList() {
+  const out = [];
+  const seen = new Set();
+  const add = (book, icon) => {
+    if (!book || seen.has(book)) return;
+    seen.add(book);
+    out.push({ book, icon });
+  };
   const ch = getActiveChar()?.char;
+  if (ch) for (const b of getCharAllBooks(ch)) add(b, '👤');
   const pe = getActivePersonaInfo();
+  if (pe?.book) add(pe.book, '🎭');
   const chatB = getChatBook();
-  return new Set([
-    ...(ch ? getCharAllBooks(ch) : []),
-    ...(pe?.book ? [pe.book] : []),
-    ...(chatB ? [chatB] : []),
-    ...getGlobalBooks(),
-  ]);
+  if (chatB) add(chatB, '💬');
+  for (const g of getGlobalBooks()) add(g, '🌐');
+  return out;
 }
 
 function pickDefaultBook() {
   const all = getAllBookNames();
   if (selectedBook && all.includes(selectedBook)) return selectedBook;
-  const ch = getActiveChar()?.char;
-  const pe = getActivePersonaInfo();
-  const first =
-    (ch && getCharAllBooks(ch)[0]) ||
-    pe?.book ||
-    getChatBook() ||
-    getGlobalBooks()[0] ||
-    all[0] ||
-    '';
-  selectedBook = first;
-  return first;
+  const quick = getAttachedQuickList();
+  selectedBook = quick[0]?.book || all[0] || '';
+  return selectedBook;
 }
 
 async function ensureBookLoaded(bookName, force = false) {
@@ -787,10 +865,9 @@ async function ensureBookLoaded(bookName, force = false) {
       data = await loadWorldInfo(bookName);
     }
   } catch (err) {
-    console.warn('[Quick Lore] loadWorldInfo failed, falling back to /api/worldinfo/get:', err);
+    console.warn('[Quick Lore] loadWorldInfo fallback:', err);
   }
 
-  // Fallback: fetch directly from SillyTavern's backend API
   if (!data || typeof data !== 'object') {
     try {
       const ctx = getCtx();
@@ -799,11 +876,8 @@ async function ensureBookLoaded(bookName, force = false) {
         headers: ctx.getRequestHeaders(),
         body: JSON.stringify({ name: bookName }),
       });
-      if (res.ok) {
-        data = await res.json();
-      } else {
-        throw new Error(`HTTP ${res.status}`);
-      }
+      if (res.ok) data = await res.json();
+      else throw new Error(`HTTP ${res.status}`);
     } catch (err) {
       errMsg = `Could not load "${bookName}": ${err?.message || err}`;
     }
@@ -873,8 +947,8 @@ function renderActivePane() {
       </div>
       ${ch ? `
         <div class="ql-chips">
-          ${chBooks.length
-            ? chBooks.map((b) => `
+          ${charBooks.length
+            ? charBooks.map((b) => `
                 <span class="ql-book-pill">
                   <button type="button" class="ql-pill-open" data-ql-open="${esc(b)}">📖 ${esc(b)}${b === charPrimary ? ' ★' : ''}</button>
                   <button type="button" class="ql-pill-x" data-ql-char="${esc(b)}" title="Detach">×</button>
@@ -950,7 +1024,8 @@ function renderEntriesPane() {
 
   const book = pickDefaultBook();
   const raw = entriesCache.get(book);
-  const attachedSet = getAttachedBookSet();
+  const quickList = getAttachedQuickList();
+  const attachedSet = new Set(quickList.map((x) => x.book));
   const firingSet = raw ? getFiringKeysForBook(raw) : new Set();
 
   const entriesList = raw?.entries
@@ -974,6 +1049,12 @@ function renderEntriesPane() {
       String(e.content || '').toLowerCase().includes(q)
     );
   });
+
+  const quickBar = quickList.length > 1
+    ? `<div class="ql-chips">${quickList.map((x) => `
+        <button type="button" class="ql-jump${x.book === book ? ' on' : ''}" data-ql-open="${esc(x.book)}">${x.icon} ${esc(x.book)}</button>
+      `).join('')}</div>`
+    : '';
 
   const newForm = showNewEntry
     ? `
@@ -1048,6 +1129,7 @@ function renderEntriesPane() {
   }
 
   return `
+    ${quickBar}
     <div class="ql-row">
       <select class="ql-select" id="ql_st_book_picker" style="flex:1;">
         ${books.map((b) => `<option value="${esc(b)}" ${b === book ? 'selected' : ''}>${attachedSet.has(b) ? '★ ' : ''}${esc(b)}</option>`).join('')}
@@ -1119,15 +1201,17 @@ function renderBody(preserveScroll = true) {
 }
 
 function openSheet() {
-  ensureOverlay();
+  // Close SillyTavern's chat bar popups cleanly
+  const opt = document.getElementById('options');
+  if (opt) opt.style.display = 'none';
+  const ext = document.getElementById('extensionsMenu');
+  if (ext) ext.style.display = 'none';
+
+  mountOverlay();
   isOpen = true;
   errMsg = '';
   confirmDelKey = '';
-  hostEl.style.setProperty('display', 'block', 'important');
   renderBody(false);
-  requestAnimationFrame(() => {
-    if (isOpen) backdropEl?.classList.add('open');
-  });
 
   if (activePane === 'entries') {
     const bid = pickDefaultBook();
@@ -1139,22 +1223,25 @@ function openSheet() {
 
 function closeSheet() {
   isOpen = false;
-  backdropEl?.classList.remove('open');
-  if (hostEl) hostEl.style.setProperty('display', 'none', 'important');
+  // Completely detach the Shadow DOM host from the document so it can NEVER block taps or freeze the screen
+  if (hostEl) {
+    hostEl.remove();
+    hostEl = null;
+    shadowRoot = null;
+    backdropEl = null;
+    bodyEl = null;
+  }
+  document.getElementById('ql_st_host')?.remove();
 }
 
 // ---------- Shadow DOM Mounting ----------
-function ensureOverlay() {
-  if (hostEl && document.documentElement.contains(hostEl)) return;
+function mountOverlay() {
   document.getElementById('ql_st_host')?.remove();
 
   hostEl = document.createElement('div');
   hostEl.id = 'ql_st_host';
-  hostEl.setAttribute(
-    'style',
-    'all:initial !important;position:fixed !important;inset:0 !important;z-index:2147483647 !important;display:none !important;',
-  );
-  document.documentElement.appendChild(hostEl);
+  hostEl.style.cssText = 'position:fixed;inset:0;z-index:2147483647;';
+  document.body.appendChild(hostEl);
 
   shadowRoot = hostEl.attachShadow({ mode: 'open' });
   shadowRoot.innerHTML = `
@@ -1432,11 +1519,7 @@ function mountChatBarButtons() {
     const item = document.createElement('a');
     item.id = 'ql_st_opt_btn';
     item.innerHTML = `<i class="fa-lg fa-solid fa-book-open"></i><span>Quick Lore</span>`;
-    item.addEventListener('click', () => {
-      const opt = document.getElementById('options');
-      if (opt) opt.style.display = 'none';
-      openSheet();
-    });
+    item.addEventListener('click', () => openSheet());
     optionsMenu.appendChild(item);
   }
 
@@ -1454,7 +1537,6 @@ function mountChatBarButtons() {
 
 function init() {
   mountChatBarButtons();
-  ensureOverlay();
 
   document.addEventListener('click', (e) => {
     const t = e.target;
@@ -1487,4 +1569,4 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => setTimeout(init, 100));
 } else {
   setTimeout(init, 100);
-}
+      }
