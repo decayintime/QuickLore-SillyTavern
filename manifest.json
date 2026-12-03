@@ -1,12 +1,8 @@
 {
-"display_name": "Quick Lore",
-"loading_order": 50,
-"requires": [],
-"optional": [],
-"js": "index.js",
-"css": "style.css",
-"author": "decayintime",
-"version": "1.0.0",
-"homePage": "https://github.com/decayintime/QuickLore-SillyTavern",
-"auto_update": true
+  "display_name": "Quick Lore",
+  "loading_order": 100,
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Rei",
+  "version": "1.0.0"
 }

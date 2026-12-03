@@ -1,8 +1,5 @@
-/* Quick Lore styles are isolated inside a Shadow DOM so heavy SillyTavern CSS themes cannot break the sheet. */
-#ql_st_opt_btn,
-#ql_st_ext_btn {
-display: flex !important;
-align-items: center !important;
-gap: 8px !important;
-cursor: pointer !important;
-}
+.quick-lore { text-align: left; }
+.quick-lore label.ql-field { display: block; margin: 12px 0; }
+.quick-lore select { width: 100%; margin-top: 4px; }
+.quick-lore .ql-global { max-height: 35vh; overflow-y: auto; }
+.quick-lore .ql-global label { display: flex; gap: 8px; align-items: center; padding: 6px 0; overflow-wrap: anywhere; }
