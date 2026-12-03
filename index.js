@@ -1,12 +1,13 @@
 import { characters, this_chid, chat_metadata, saveMetadata, saveSettingsDebounced, getCurrentChatId, eventSource, event_types } from '../../../../script.js';
-import { world_names, selected_world_info, METADATA_KEY, charUpdatePrimaryWorld } from '../../../world-info.js';
+import { world_names, selected_world_info, METADATA_KEY, charUpdatePrimaryWorld, world_info, loadWorldInfo, saveWorldInfo, reloadEditor, setWIOriginalDataValue } from '../../../world-info.js';
 import { user_avatar } from '../../../personas.js';
 import { power_user } from '../../../power-user.js';
 import { selected_group } from '../../../group-chats.js';
 import { Popup, POPUP_TYPE } from '../../../popup.js';
+import { getCharaFilename } from '../../../utils.js';
 
 /** Builds a labelled lorebook dropdown. */
-function dropdown(label, current, onChange) {
+function dropdown(label, current, onChange, after) {
     const field = $('<label class="ql-field"></label>').append($('<b></b>').text(label));
     const select = $('<select class="text_pole"></select>').append(new Option('— None —', ''));
     for (const name of world_names) {
@@ -18,7 +19,10 @@ function dropdown(label, current, onChange) {
     select.on('change', async () => {
         const ok = await onChange(String(select.val()), previous);
         if (ok === false) select.val(previous);
-        else previous = select.val();
+        else {
+            previous = select.val();
+            after();
+        }
     });
     return field.append(select);
 }
@@ -56,30 +60,98 @@ function setGlobalBook(name, active) {
     $('#world_info').val(indexes).trigger('change');
 }
 
+/** Every lorebook attached to the character, persona, chat or globally. */
+function activeBooks() {
+    const names = [];
+    const character = characters[this_chid];
+    if (character && !selected_group) {
+        const file = getCharaFilename(this_chid);
+        names.push(character.data?.extensions?.world);
+        names.push(...(world_info.charLore?.find(e => e.name === file)?.extraBooks ?? []));
+    }
+    names.push(power_user.persona_description_lorebook, chat_metadata[METADATA_KEY], ...selected_world_info);
+    return [...new Set(names)].filter(name => world_names.includes(name));
+}
+
+/** One collapsible lorebook with an on/off checkbox per entry. Loads when first opened. */
+function bookEntries(name) {
+    const list = $('<div class="ql-list"></div>');
+    const details = $('<details></details>').append($('<summary></summary>').append($('<b></b>').text(name)), list);
+    let loaded = false;
+
+    details.on('toggle', async () => {
+        if (loaded || !details.prop('open')) return;
+        loaded = true;
+        const data = await loadWorldInfo(name);
+        if (!data?.entries) {
+            loaded = false;
+            list.text('Could not load this lorebook.');
+            return;
+        }
+
+        const entries = Object.values(data.entries).sort((a, b) => (a.displayIndex ?? a.uid) - (b.displayIndex ?? b.uid));
+        for (const entry of entries) {
+            const title = entry.comment || entry.key?.join(', ') || `Entry ${entry.uid}`;
+            const box = $('<input type="checkbox">').prop('checked', !entry.disable);
+            box.on('change', async () => {
+                entry.disable = !box.prop('checked');
+                setWIOriginalDataValue(data, entry.uid, 'enabled', !entry.disable);
+                await saveWorldInfo(name, data, true);
+                reloadEditor(name);
+            });
+            list.append($('<label class="ql-row"></label>').append(box, $('<span></span>').text(title)));
+        }
+        if (!entries.length) list.text('No entries.');
+    });
+
+    return details;
+}
+
+/** The entries section: one block per active lorebook. */
+function entriesSection() {
+    const section = $('<div class="ql-entries"></div>');
+    const draw = () => {
+        const books = activeBooks();
+        section.empty().append('<h4>Entries</h4>');
+        if (!books.length) section.append('<div>No active lorebooks.</div>');
+        section.append(books.map(name => bookEntries(name)[0]));
+    };
+    draw();
+    return { section, draw };
+}
+
 async function openQuickLore() {
     const root = $('<div class="quick-lore"><h3>Quick Lore</h3></div>');
     const character = characters[this_chid];
+    let entries = null;
+    const redraw = () => entries?.draw();
 
     if (character && !selected_group) {
-        root.append(dropdown(`Character: ${character.name}`, character.data?.extensions?.world, setCharacterBook));
+        root.append(dropdown(`Character: ${character.name}`, character.data?.extensions?.world, setCharacterBook, redraw));
     }
 
     const persona = power_user.personas?.[user_avatar];
     if (persona) {
-        root.append(dropdown(`Persona: ${persona}`, power_user.persona_description_lorebook, setPersonaBook));
+        root.append(dropdown(`Persona: ${persona}`, power_user.persona_description_lorebook, setPersonaBook, redraw));
     }
 
     if (getCurrentChatId()) {
-        root.append(dropdown('This chat only', chat_metadata[METADATA_KEY], setChatBook));
+        root.append(dropdown('This chat only', chat_metadata[METADATA_KEY], setChatBook, redraw));
     }
 
     const list = $('<div class="ql-global"></div>');
     for (const name of world_names) {
         const box = $('<input type="checkbox">').prop('checked', selected_world_info.includes(name));
-        box.on('change', () => setGlobalBook(name, box.prop('checked')));
+        box.on('change', () => {
+            setGlobalBook(name, box.prop('checked'));
+            redraw();
+        });
         list.append($('<label></label>').append(box, $('<span></span>').text(name)));
     }
     root.append($('<details></details>').append('<summary><b>Global lorebooks</b></summary>', list));
+
+    entries = entriesSection();
+    root.append(entries.section);
 
     await new Popup(root, POPUP_TYPE.TEXT, '', { okButton: 'Close', allowVerticalScrolling: true }).show();
 }

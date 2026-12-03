@@ -3,3 +3,6 @@
 .quick-lore select { width: 100%; margin-top: 4px; }
 .quick-lore .ql-global { max-height: 35vh; overflow-y: auto; }
 .quick-lore .ql-global label { display: flex; gap: 8px; align-items: center; padding: 6px 0; overflow-wrap: anywhere; }
+.quick-lore .ql-list { max-height: 45vh; overflow-y: auto; }
+.quick-lore .ql-row { display: flex; gap: 8px; align-items: center; padding: 8px 0; overflow-wrap: anywhere; }
+.quick-lore summary { padding: 8px 0; }
