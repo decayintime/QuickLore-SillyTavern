@@ -1,8 +1,10 @@
 /**
- * Quick Lore — SillyTavern Extension (v1.1.0)
+ * Quick Lore — SillyTavern Extension (v1.1.2)
  *
  * - Shadow DOM isolated UI: 100% immune to heavy SillyTavern CSS themes
- * - Instant open: lazy-loads lorebook entries only when viewing Entries
+ * - Instant open & clean `display: none` teardown on close (zero screen freeze)
+ * - Bulletproof World Info loader (`loadWorldInfo` + direct `/api/worldinfo/get` fallback)
+ * - Key-safe entry parser (handles entries with or without `.uid` / `.comment`)
  * - Lives in Chat Options (☰) & Extensions (✨) menus
  */
 
@@ -52,15 +54,10 @@ const SHADOW_CSS = `
   justify-content: center;
   padding: 14px;
   opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition: opacity 0.14s ease-out, visibility 0s linear 0.14s;
+  transition: opacity 0.14s ease-out;
 }
 .ql-backdrop.open {
   opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-  transition: opacity 0.14s ease-out, visibility 0s linear 0s;
 }
 .ql-sheet {
   width: 100%;
@@ -501,8 +498,9 @@ let isOpen = false;
 let activePane = 'active';
 let selectedBook = '';
 let entriesCache = new Map();
-let expandedUid = '';
-let confirmDelUid = '';
+let loadingBook = '';
+let expandedKey = '';
+let confirmDelKey = '';
 let showNewEntry = false;
 let entrySearch = '';
 let bookSearch = '';
@@ -521,7 +519,25 @@ function getCtx() {
 }
 
 function getAllBookNames() {
-  return Array.isArray(world_names) ? [...world_names].filter(Boolean).sort((a, b) => a.localeCompare(b)) : [];
+  const set = new Set();
+  if (Array.isArray(world_names)) {
+    for (const n of world_names) if (n) set.add(String(n));
+  }
+  const domSel = document.getElementById('world_info');
+  if (domSel && domSel.options) {
+    for (const opt of domSel.options) {
+      const txt = String(opt.text || '').trim();
+      if (txt) set.add(txt);
+    }
+  }
+  const ch = getActiveChar()?.char;
+  if (ch) for (const b of getCharAllBooks(ch)) set.add(b);
+  const pe = getActivePersonaInfo();
+  if (pe?.book) set.add(pe.book);
+  const chatB = getChatBook();
+  if (chatB) set.add(chatB);
+  for (const g of getGlobalBooks()) set.add(g);
+  return [...set].sort((a, b) => a.localeCompare(b));
 }
 
 function getActiveChar() {
@@ -690,27 +706,41 @@ function toggleGlobalBook(bookName) {
   ctx.saveSettingsDebounced?.();
 }
 
-function getFiringUidsForBook(rawBookData) {
+function normalizeEntriesObject(rawData) {
+  if (!rawData || typeof rawData !== 'object') return { entries: {} };
+  if (Array.isArray(rawData.entries)) {
+    const obj = {};
+    rawData.entries.forEach((e, i) => {
+      if (e && typeof e === 'object') obj[String(e.uid ?? i)] = e;
+    });
+    rawData.entries = obj;
+  } else if (!rawData.entries || typeof rawData.entries !== 'object') {
+    rawData.entries = {};
+  }
+  return rawData;
+}
+
+function getFiringKeysForBook(rawBookData) {
   const firing = new Set();
-  if (!rawBookData?.entries) return firing;
+  if (!rawBookData?.entries || typeof rawBookData.entries !== 'object') return firing;
   const ctx = getCtx();
   const recentText = (Array.isArray(ctx.chat) ? ctx.chat.slice(-10) : [])
     .map((m) => String(m?.mes || ''))
     .join('\n')
     .toLowerCase();
 
-  for (const e of Object.values(rawBookData.entries)) {
-    if (!e || e.disable) continue;
+  for (const [entryKey, e] of Object.entries(rawBookData.entries)) {
+    if (!e || typeof e !== 'object' || e.disable) continue;
     if (e.constant) {
-      firing.add(String(e.uid));
+      firing.add(String(entryKey));
       continue;
     }
-    const keys = Array.isArray(e.key) ? e.key : [];
+    const keys = Array.isArray(e.key) ? e.key : typeof e.key === 'string' ? e.key.split(',') : [];
     const hit = keys.some((k) => {
       const clean = String(k || '').trim().toLowerCase();
       return clean && recentText.includes(clean);
     });
-    if (hit) firing.add(String(e.uid));
+    if (hit) firing.add(String(entryKey));
   }
   return firing;
 }
@@ -746,15 +776,45 @@ function pickDefaultBook() {
 async function ensureBookLoaded(bookName, force = false) {
   if (!bookName) return null;
   if (!force && entriesCache.has(bookName)) return entriesCache.get(bookName);
+
+  loadingBook = bookName;
+  errMsg = '';
+  if (isOpen && activePane === 'entries') renderBody(true);
+
+  let data = null;
   try {
-    const data = await loadWorldInfo(bookName);
-    if (data && typeof data === 'object') {
-      entriesCache.set(bookName, data);
-      errMsg = '';
-      return data;
+    if (typeof loadWorldInfo === 'function') {
+      data = await loadWorldInfo(bookName);
     }
   } catch (err) {
-    errMsg = err?.message || `Failed to load "${bookName}"`;
+    console.warn('[Quick Lore] loadWorldInfo failed, falling back to /api/worldinfo/get:', err);
+  }
+
+  // Fallback: fetch directly from SillyTavern's backend API
+  if (!data || typeof data !== 'object') {
+    try {
+      const ctx = getCtx();
+      const res = await fetch('/api/worldinfo/get', {
+        method: 'POST',
+        headers: ctx.getRequestHeaders(),
+        body: JSON.stringify({ name: bookName }),
+      });
+      if (res.ok) {
+        data = await res.json();
+      } else {
+        throw new Error(`HTTP ${res.status}`);
+      }
+    } catch (err) {
+      errMsg = `Could not load "${bookName}": ${err?.message || err}`;
+    }
+  }
+
+  loadingBook = '';
+  if (data && typeof data === 'object') {
+    const normalized = normalizeEntriesObject(data);
+    entriesCache.set(bookName, normalized);
+    errMsg = '';
+    return normalized;
   }
   return null;
 }
@@ -886,23 +946,28 @@ function renderActivePane() {
 
 function renderEntriesPane() {
   const books = getAllBookNames();
-  if (!books.length) return `<div class="ql-card"><span class="ql-muted">No Lorebooks found.</span></div>`;
+  if (!books.length) return `<div class="ql-card"><span class="ql-muted">No Lorebooks found in SillyTavern.</span></div>`;
 
   const book = pickDefaultBook();
   const raw = entriesCache.get(book);
   const attachedSet = getAttachedBookSet();
-  const firingSet = raw ? getFiringUidsForBook(raw) : new Set();
+  const firingSet = raw ? getFiringKeysForBook(raw) : new Set();
 
   const entriesList = raw?.entries
-    ? Object.values(raw.entries)
-        .filter((e) => e && e.uid !== undefined)
-        .sort((a, b) => (Number(a.order) || 100) - (Number(b.order) || 100) || String(a.comment || '').localeCompare(String(b.comment || '')))
+    ? Object.entries(raw.entries)
+        .filter(([, e]) => e && typeof e === 'object')
+        .map(([entryKey, e]) => ({ entryKey: String(entryKey), entry: e }))
+        .sort(
+          (a, b) =>
+            (Number(a.entry.order) || 100) - (Number(b.entry.order) || 100) ||
+            String(a.entry.comment || '').localeCompare(String(b.entry.comment || '')),
+        )
     : null;
 
   const q = entrySearch.trim().toLowerCase();
-  const filtered = (entriesList || []).filter((e) => {
+  const filtered = (entriesList || []).filter(({ entry: e }) => {
     if (!q) return true;
-    const keys = Array.isArray(e.key) ? e.key.join(' ') : '';
+    const keys = Array.isArray(e.key) ? e.key.join(' ') : String(e.key || '');
     return (
       String(e.comment || '').toLowerCase().includes(q) ||
       keys.toLowerCase().includes(q) ||
@@ -930,46 +995,57 @@ function renderEntriesPane() {
     `
     : '';
 
-  const listHtml = !entriesList
-    ? `<div class="ql-card"><span class="ql-muted">Loading entries…</span></div>`
-    : filtered.length
-      ? filtered.map((e) => {
-          const uid = String(e.uid);
-          const keys = Array.isArray(e.key) ? e.key.filter(Boolean) : [];
-          const isFiring = firingSet.has(uid);
-          const isOpenEdit = expandedUid === uid;
-          const isConfirmDel = confirmDelUid === uid;
-          return `
-            <div class="ql-entry${e.disable ? ' off' : ''}${isFiring ? ' firing' : ''}">
-              <div class="ql-entry-head">
-                <button type="button" class="ql-entry-title-btn" data-ql-expand="${esc(uid)}">
-                  <span class="ql-entry-name">
-                    <span>${esc(e.comment || `Entry #${uid}`)}</span>
-                    ${isFiring ? `<span class="ql-tag fire">⚡ Firing</span>` : ''}
-                    ${e.constant ? `<span class="ql-tag const">📌</span>` : ''}
-                  </span>
-                  <span class="ql-entry-keys">${keys.length ? esc(keys.join(', ')) : (e.constant ? 'Always injected' : 'No keywords')}</span>
-                </button>
-                <button type="button" class="ql-mini-icon${e.constant ? ' on' : ''}" data-ql-const="${esc(uid)}" title="Toggle Constant">📌</button>
-                <button type="button" class="ql-sw${!e.disable ? ' on' : ''}" data-ql-en="${esc(uid)}" title="Enable / Disable" aria-label="Enable entry"></button>
-              </div>
-              ${isOpenEdit ? `
-                <div style="display:flex;flex-direction:column;gap:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);">
-                  <input type="text" class="ql-input" id="ql_ed_comment" value="${esc(e.comment || '')}" placeholder="Entry title" />
-                  <input type="text" class="ql-input" id="ql_ed_keys" value="${esc(keys.join(', '))}" placeholder="Keywords (comma-separated)" />
-                  <textarea class="ql-textarea" id="ql_ed_content">${esc(e.content || '')}</textarea>
-                  <div class="ql-row" style="justify-content:space-between;">
-                    <button type="button" class="ql-btn danger" data-ql-del="${esc(uid)}">${isConfirmDel ? 'Confirm?' : 'Delete'}</button>
-                    <div class="ql-row">
-                      <button type="button" class="ql-btn" data-ql-expand="${esc(uid)}">Close</button>
-                      <button type="button" class="ql-btn primary" data-ql-save="${esc(uid)}" ${busy ? 'disabled' : ''}>Save</button>
-                    </div>
-                  </div>
-                </div>` : ''}
+  let listHtml = '';
+  if (loadingBook === book || (!raw && !errMsg)) {
+    listHtml = `<div class="ql-card"><span class="ql-muted">Loading entries for "${esc(book)}"…</span></div>`;
+  } else if (!raw) {
+    listHtml = `<div class="ql-card"><div class="ql-row" style="justify-content:space-between;"><span class="ql-muted">Could not load entries.</span><button type="button" class="ql-btn" data-ql-act="refresh">Retry</button></div></div>`;
+  } else if (filtered.length) {
+    listHtml = filtered
+      .map(({ entryKey, entry: e }) => {
+        const keys = Array.isArray(e.key)
+          ? e.key.filter(Boolean)
+          : typeof e.key === 'string'
+            ? e.key.split(',').map((s) => s.trim()).filter(Boolean)
+            : [];
+        const title = String(e.comment || '').trim() || keys[0] || `Entry #${entryKey}`;
+        const isFiring = firingSet.has(entryKey);
+        const isOpenEdit = expandedKey === entryKey;
+        const isConfirmDel = confirmDelKey === entryKey;
+        return `
+          <div class="ql-entry${e.disable ? ' off' : ''}${isFiring ? ' firing' : ''}">
+            <div class="ql-entry-head">
+              <button type="button" class="ql-entry-title-btn" data-ql-expand="${esc(entryKey)}">
+                <span class="ql-entry-name">
+                  <span>${esc(title)}</span>
+                  ${isFiring ? `<span class="ql-tag fire">⚡ Firing</span>` : ''}
+                  ${e.constant ? `<span class="ql-tag const">📌</span>` : ''}
+                </span>
+                <span class="ql-entry-keys">${keys.length ? esc(keys.join(', ')) : (e.constant ? 'Always injected' : 'No keywords')}</span>
+              </button>
+              <button type="button" class="ql-mini-icon${e.constant ? ' on' : ''}" data-ql-const="${esc(entryKey)}" title="Toggle Constant">📌</button>
+              <button type="button" class="ql-sw${!e.disable ? ' on' : ''}" data-ql-en="${esc(entryKey)}" title="Enable / Disable" aria-label="Enable entry"></button>
             </div>
-          `;
-        }).join('')
-      : `<div class="ql-card"><span class="ql-muted">${q ? 'No matching entries.' : 'No entries yet.'}</span></div>`;
+            ${isOpenEdit ? `
+              <div style="display:flex;flex-direction:column;gap:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);">
+                <input type="text" class="ql-input" id="ql_ed_comment" value="${esc(e.comment || '')}" placeholder="Entry title" />
+                <input type="text" class="ql-input" id="ql_ed_keys" value="${esc(keys.join(', '))}" placeholder="Keywords (comma-separated)" />
+                <textarea class="ql-textarea" id="ql_ed_content">${esc(e.content || '')}</textarea>
+                <div class="ql-row" style="justify-content:space-between;">
+                  <button type="button" class="ql-btn danger" data-ql-del="${esc(entryKey)}">${isConfirmDel ? 'Confirm?' : 'Delete'}</button>
+                  <div class="ql-row">
+                    <button type="button" class="ql-btn" data-ql-expand="${esc(entryKey)}">Close</button>
+                    <button type="button" class="ql-btn primary" data-ql-save="${esc(entryKey)}" ${busy ? 'disabled' : ''}>Save</button>
+                  </div>
+                </div>
+              </div>` : ''}
+          </div>
+        `;
+      })
+      .join('');
+  } else {
+    listHtml = `<div class="ql-card"><span class="ql-muted">${q ? 'No matching entries.' : `"${esc(book)}" has 0 entries. Tap + New to add one!`}</span></div>`;
+  }
 
   return `
     <div class="ql-row">
@@ -978,7 +1054,7 @@ function renderEntriesPane() {
       </select>
       <button type="button" class="ql-btn primary" data-ql-act="toggleNew">${showNewEntry ? '×' : '+ New'}</button>
     </div>
-    <input type="text" class="ql-input" id="ql_entry_search" value="${esc(entrySearch)}" placeholder="Filter entries…" />
+    <input type="text" class="ql-input" id="ql_entry_search" value="${esc(entrySearch)}" placeholder="Filter ${entriesList ? entriesList.length : ''} entries…" />
     ${newForm}
     ${listHtml}
   `;
@@ -1046,12 +1122,13 @@ function openSheet() {
   ensureOverlay();
   isOpen = true;
   errMsg = '';
-  confirmDelUid = '';
-  hostEl.style.pointerEvents = 'auto';
-  backdropEl.classList.add('open');
+  confirmDelKey = '';
+  hostEl.style.setProperty('display', 'block', 'important');
   renderBody(false);
+  requestAnimationFrame(() => {
+    if (isOpen) backdropEl?.classList.add('open');
+  });
 
-  // Lazy-load ONLY if already on the Entries tab
   if (activePane === 'entries') {
     const bid = pickDefaultBook();
     if (bid && !entriesCache.has(bid)) {
@@ -1063,7 +1140,7 @@ function openSheet() {
 function closeSheet() {
   isOpen = false;
   backdropEl?.classList.remove('open');
-  if (hostEl) hostEl.style.pointerEvents = 'none';
+  if (hostEl) hostEl.style.setProperty('display', 'none', 'important');
 }
 
 // ---------- Shadow DOM Mounting ----------
@@ -1075,7 +1152,7 @@ function ensureOverlay() {
   hostEl.id = 'ql_st_host';
   hostEl.setAttribute(
     'style',
-    'all:initial !important;position:fixed !important;inset:0 !important;z-index:2147483647 !important;pointer-events:none !important;display:block !important;',
+    'all:initial !important;position:fixed !important;inset:0 !important;z-index:2147483647 !important;display:none !important;',
   );
   document.documentElement.appendChild(hostEl);
 
@@ -1121,7 +1198,7 @@ function ensureOverlay() {
     if (paneBtn) {
       activePane = paneBtn.dataset.qlPane;
       errMsg = '';
-      confirmDelUid = '';
+      confirmDelKey = '';
       renderBody(false);
       if (activePane === 'entries') {
         const b = pickDefaultBook();
@@ -1137,8 +1214,9 @@ function ensureOverlay() {
     if (openBtn) {
       selectedBook = openBtn.dataset.qlOpen;
       activePane = 'entries';
-      expandedUid = '';
+      expandedKey = '';
       showNewEntry = false;
+      errMsg = '';
       renderBody(false);
       if (!entriesCache.has(selectedBook)) {
         await ensureBookLoaded(selectedBook, false);
@@ -1184,18 +1262,18 @@ function ensureOverlay() {
 
     const expandBtn = t.closest('[data-ql-expand]');
     if (expandBtn) {
-      const uid = expandBtn.dataset.qlExpand;
-      expandedUid = expandedUid === uid ? '' : uid;
-      confirmDelUid = '';
+      const k = expandBtn.dataset.qlExpand;
+      expandedKey = expandedKey === k ? '' : k;
+      confirmDelKey = '';
       renderBody(true);
       return;
     }
 
     const enBtn = t.closest('[data-ql-en]');
     if (enBtn) {
-      const uid = enBtn.dataset.qlEn;
+      const k = enBtn.dataset.qlEn;
       const raw = entriesCache.get(selectedBook);
-      const entry = raw?.entries?.[uid];
+      const entry = raw?.entries?.[k];
       if (!entry) return;
       entry.disable = !entry.disable;
       renderBody(true);
@@ -1206,9 +1284,9 @@ function ensureOverlay() {
 
     const constBtn = t.closest('[data-ql-const]');
     if (constBtn) {
-      const uid = constBtn.dataset.qlConst;
+      const k = constBtn.dataset.qlConst;
       const raw = entriesCache.get(selectedBook);
-      const entry = raw?.entries?.[uid];
+      const entry = raw?.entries?.[k];
       if (!entry) return;
       entry.constant = !entry.constant;
       renderBody(true);
@@ -1219,9 +1297,9 @@ function ensureOverlay() {
 
     const saveBtn = t.closest('[data-ql-save]');
     if (saveBtn && !busy) {
-      const uid = saveBtn.dataset.qlSave;
+      const k = saveBtn.dataset.qlSave;
       const raw = entriesCache.get(selectedBook);
-      const entry = raw?.entries?.[uid];
+      const entry = raw?.entries?.[k];
       if (!entry) return;
       entry.comment = (bodyEl.querySelector('#ql_ed_comment')?.value || '').trim();
       entry.key = (bodyEl.querySelector('#ql_ed_keys')?.value || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -1230,7 +1308,7 @@ function ensureOverlay() {
       renderBody(true);
       try {
         await saveWorldInfo(selectedBook, raw, true);
-        expandedUid = '';
+        expandedKey = '';
         flashOk('Saved.');
       } catch (err) { errMsg = err?.message || String(err); }
       finally { busy = false; renderBody(true); }
@@ -1239,13 +1317,13 @@ function ensureOverlay() {
 
     const delBtn = t.closest('[data-ql-del]');
     if (delBtn) {
-      const uid = delBtn.dataset.qlDel;
-      if (confirmDelUid !== uid) { confirmDelUid = uid; renderBody(true); return; }
+      const k = delBtn.dataset.qlDel;
+      if (confirmDelKey !== k) { confirmDelKey = k; renderBody(true); return; }
       const raw = entriesCache.get(selectedBook);
-      if (raw?.entries?.[uid]) {
-        delete raw.entries[uid];
-        confirmDelUid = '';
-        expandedUid = '';
+      if (raw?.entries?.[k]) {
+        delete raw.entries[k];
+        confirmDelKey = '';
+        expandedKey = '';
         try { await saveWorldInfo(selectedBook, raw, true); flashOk('Deleted.'); }
         catch (err) { errMsg = err?.message || String(err); renderBody(true); }
       }
@@ -1260,7 +1338,10 @@ function ensureOverlay() {
       closeSheet();
     } else if (act === 'refresh') {
       entriesCache.clear();
-      if (activePane === 'entries' && selectedBook) await ensureBookLoaded(selectedBook, true);
+      if (activePane === 'entries') {
+        const b = pickDefaultBook();
+        if (b) await ensureBookLoaded(b, true);
+      }
       renderBody(true);
     } else if (act === 'toggleNew') {
       showNewEntry = !showNewEntry;
@@ -1317,8 +1398,9 @@ function ensureOverlay() {
       catch (err) { errMsg = err?.message || String(err); renderBody(true); }
     } else if (t.id === 'ql_st_book_picker' && t.value) {
       selectedBook = t.value;
-      expandedUid = '';
+      expandedKey = '';
       showNewEntry = false;
+      errMsg = '';
       renderBody(false);
       if (!entriesCache.has(selectedBook)) {
         await ensureBookLoaded(selectedBook, false);
@@ -1374,7 +1456,6 @@ function init() {
   mountChatBarButtons();
   ensureOverlay();
 
-  // Re-ensure menu buttons exist if a heavy theme/script rebuilds ST's chat menus
   document.addEventListener('click', (e) => {
     const t = e.target;
     if (t instanceof Element && (t.closest('#options_button') || t.closest('#extensionsMenuButton'))) {
@@ -1389,12 +1470,16 @@ function init() {
   const ctx = getCtx();
   ctx.eventSource?.on?.(ctx.event_types?.CHAT_CHANGED, () => {
     selectedBook = '';
-    expandedUid = '';
+    expandedKey = '';
     if (isOpen) renderBody(false);
   });
   ctx.eventSource?.on?.(ctx.event_types?.WORLDINFO_UPDATED, () => {
     entriesCache.clear();
-    if (isOpen) renderBody(true);
+    if (isOpen && activePane === 'entries' && selectedBook) {
+      void ensureBookLoaded(selectedBook, true).then(() => { if (isOpen) renderBody(true); });
+    } else if (isOpen) {
+      renderBody(true);
+    }
   });
 }
 
@@ -1402,4 +1487,4 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => setTimeout(init, 100));
 } else {
   setTimeout(init, 100);
-  }
+}
