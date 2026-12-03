@@ -33,6 +33,113 @@ const REFRESH_SVG =
   '<path d="M21 3v6h-6"/>' +
   '</svg>';
 
+// Supported auto-closing Markdown pairs (opening -> closing)
+const AUTO_CLOSE_PAIRS = [
+  ['***', '***'], // Bold + Italic
+  ['**', '**'],   // Bold
+  ['~~', '~~'],   // Strikethrough
+  ['``', '``'],   // Double Backtick
+  ['*', '*'],     // Italic / Emphasis
+  ['_', '_'],     // Underline / Italic
+  ['`', '`'],     // Inline Code
+  ['"', '"'],     // Double Quotes
+  ["'", "'"],     // Single Quotes
+  ['(', ')'],     // Parentheses
+  ['[', ']'],     // Brackets
+  ['{', '}'],     // Curly Braces
+];
+
+const MARKDOWN_CHEAT_SHEET =
+  'Auto-close pairs: **bold** · *italic* · ***bold+italic*** · ~~strike~~ · `code` · "quotes" · \'quotes\' · ( ) · [ ] · { }';
+
+/**
+ * Automatically closes paired Markdown/delimiters when typing inside Quick Lore fields.
+ * - If text is selected, wraps the selection instead of duplicating closing characters.
+ * - If the user types the closing character right before an already auto-inserted closer,
+ *   steps over it instead of doubling it.
+ */
+function handleAutoCloseInput(e) {
+  const target = e.target;
+  if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
+  if (!target.closest?.('#ql_st_overlay')) return;
+  if (e.inputType && e.inputType.startsWith('delete')) return;
+
+  const val = target.value;
+  const selStart = target.selectionStart ?? val.length;
+  const selEnd = target.selectionEnd ?? selStart;
+  if (selStart !== selEnd) return; // Selection wrapping is handled on keydown
+
+  // Step over an existing closing pair if the user typed the closing token directly
+  for (const [, closeTok] of AUTO_CLOSE_PAIRS) {
+    const typedEnd = val.slice(Math.max(0, selStart - closeTok.length), selStart);
+    const aheadEnd = val.slice(selStart, selStart + closeTok.length);
+    if (typedEnd === closeTok && aheadEnd === closeTok) {
+      target.value = val.slice(0, selStart) + val.slice(selStart + closeTok.length);
+      target.setSelectionRange(selStart, selStart);
+      return;
+    }
+  }
+
+  // Match longest opening delimiter first (e.g. *** before ** before *)
+  for (const [openTok, closeTok] of AUTO_CLOSE_PAIRS) {
+    if (selStart < openTok.length) continue;
+    const justTyped = val.slice(selStart - openTok.length, selStart);
+    if (justTyped !== openTok) continue;
+
+    // Avoid triggering `*` or `_` mid-word or as a bullet list prefix at line start
+    if (openTok === '*' || openTok === '_') {
+      const charBefore = selStart - openTok.length - 1 >= 0 ? val[selStart - openTok.length - 1] : '';
+      if (/[A-Za-z0-9\u0400-\u04FF]/.test(charBefore)) continue;
+      if (openTok === '*') {
+        const lineStart = val.lastIndexOf('\n', selStart - openTok.length - 1) + 1;
+        const prefixBeforeStar = val.slice(lineStart, selStart - openTok.length);
+        if (/^\s*$/.test(prefixBeforeStar)) continue;
+      }
+    }
+
+    const charAfter = val[selStart] || '';
+    if (charAfter && !/[\s.,!?;:)\]}\n]/.test(charAfter)) continue;
+
+    target.value = val.slice(0, selStart) + closeTok + val.slice(selStart);
+    target.setSelectionRange(selStart, selStart);
+    return;
+  }
+}
+
+/**
+ * Wraps highlighted text in a Markdown pair when pressing an opening delimiter key.
+ */
+function handleWrapSelectionKeydown(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const target = e.target;
+  if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
+  if (!target.closest?.('#ql_st_overlay')) return;
+
+  const start = target.selectionStart ?? 0;
+  const end = target.selectionEnd ?? start;
+  if (start === end) return;
+
+  const directMap = {
+    '*': ['*', '*'],
+    '_': ['_', '_'],
+    '`': ['`', '`'],
+    '"': ['"', '"'],
+    "'": ["'", "'"],
+    '(': ['(', ')'],
+    '[': ['[', ']'],
+    '{': ['{', '}'],
+  };
+  const pair = directMap[e.key];
+  if (!pair) return;
+
+  e.preventDefault();
+  const val = target.value;
+  const selected = val.slice(start, end);
+  target.value = val.slice(0, start) + pair[0] + selected + pair[1] + val.slice(end);
+  target.setSelectionRange(start + pair[0].length, end + pair[0].length);
+  target.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 // ---------- State ----------
 let isOpen = false;
 let activePane = 'active'; // 'active' | 'entries' | 'books'
@@ -154,10 +261,14 @@ async function toggleCharAnyBook(bookName) {
 }
 
 function getActivePersonaInfo() {
+  const ctx = getCtx();
   const avatarId = String(user_avatar || power_user?.default_persona || '').trim();
   if (!avatarId) return null;
+  const rawPersona = power_user?.personas?.[avatarId];
+  const fallbackName = String(ctx.name1 || '').trim();
   const name =
-    power_user?.personas?.[avatarId] ||
+    (rawPersona && rawPersona !== '{{user}}' ? rawPersona : '') ||
+    (fallbackName && fallbackName !== '{{user}}' ? fallbackName : '') ||
     avatarId.replace(/\.[^.]+$/, '') ||
     'Persona';
   const descObj = power_user?.persona_descriptions?.[avatarId];
@@ -355,21 +466,21 @@ function renderActivePane() {
     : `<div class="ql-av">🎭</div>`;
 
   return `
-    <!-- Character ({{char}}) Lorebooks -->
+    <!-- Character Lorebooks -->
     <div class="ql-card">
       <div class="ql-card-head">
         <div class="ql-who">
           ${charAv}
           <div style="min-width:0;">
-            <div class="ql-kicker">Character ({{char}})</div>
+            <div class="ql-kicker">Character Lore</div>
             <div class="ql-title">${ch ? esc(ch.name) : 'Open a character chat'}</div>
           </div>
         </div>
       </div>
       ${ch ? `
         <div class="ql-chips">
-          ${charBooks.length
-            ? charBooks.map((b) => `
+          ${chBooks.length
+            ? chBooks.map((b) => `
                 <span class="ql-book-pill">
                   <button type="button" class="ql-pill-open" data-ql-open="${esc(b)}" title="View entries">📖 ${esc(b)}${b === charPrimary ? ' ★' : ''}</button>
                   <button type="button" class="ql-pill-x" data-ql-char="${esc(b)}" title="Detach">×</button>
@@ -385,13 +496,13 @@ function renderActivePane() {
       ` : ''}
     </div>
 
-    <!-- Active Persona ({{user}}) Lorebook -->
+    <!-- Active Persona Lorebook -->
     <div class="ql-card">
       <div class="ql-card-head">
         <div class="ql-who">
           ${personaAv}
           <div style="min-width:0;">
-            <div class="ql-kicker" style="color:#f9a8d4 !important;">Persona ({{user}})</div>
+            <div class="ql-kicker" style="color:#f9a8d4 !important;">Persona Lore</div>
             <div class="ql-title">${pe ? esc(pe.name) : 'No active persona'}</div>
           </div>
         </div>
@@ -467,11 +578,11 @@ function renderEntriesPane() {
       String(e.content || '').toLowerCase().includes(q)
     );
   });
-
-  const newForm = showNewEntry
+    const newForm = showNewEntry
     ? `
       <div class="ql-card" style="border-color:rgba(56,189,248,0.4) !important;">
         <div class="ql-kicker">New Entry in ${esc(book)}</div>
+        <div class="ql-muted" style="font-size:10.5px;">${esc(MARKDOWN_CHEAT_SHEET)}</div>
         <input type="text" class="ql-input" id="ql_new_comment" placeholder="Title / label" />
         <input type="text" class="ql-input" id="ql_new_keys" placeholder="Keywords comma-separated (e.g. sword, dojo)" />
         <textarea class="ql-textarea" id="ql_new_content" placeholder="Lore text to inject when triggered…"></textarea>
@@ -513,6 +624,7 @@ function renderEntriesPane() {
               </div>
               ${isOpenEdit ? `
                 <div style="display:flex;flex-direction:column;gap:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);">
+                  <div class="ql-muted" style="font-size:10.5px;">${esc(MARKDOWN_CHEAT_SHEET)}</div>
                   <input type="text" class="ql-input" id="ql_ed_comment" value="${esc(e.comment || '')}" placeholder="Entry title" />
                   <input type="text" class="ql-input" id="ql_ed_keys" value="${esc(keys.join(', '))}" placeholder="Keywords (comma-separated)" />
                   <textarea class="ql-textarea" id="ql_ed_content">${esc(e.content || '')}</textarea>
@@ -886,8 +998,8 @@ function ensureOverlay() {
       renderBody(true);
     }
   });
-
-  overlayEl.addEventListener('input', (e) => {
+    overlayEl.addEventListener('input', (e) => {
+    handleAutoCloseInput(e);
     const t = e.target;
     if (!(t instanceof HTMLInputElement)) return;
     if (t.id === 'ql_entry_search') {
@@ -932,12 +1044,12 @@ function mountChatBarButtons() {
     extMenu.appendChild(item);
   }
 }
-
-// ---------- Boot ----------
+  // ---------- Boot ----------
 function init() {
   mountChatBarButtons();
   ensureOverlay();
 
+  document.addEventListener('keydown', handleWrapSelectionKeydown, true);
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && isOpen) closeSheet();
   });
@@ -958,4 +1070,4 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => setTimeout(init, 250));
 } else {
   setTimeout(init, 250);
-}
+          }
