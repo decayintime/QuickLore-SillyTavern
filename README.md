@@ -1,6 +1,6 @@
 <div align="center">
 
-# 📖 Quick Lore (Simple Edition)
+# 📖 Quick Lore
 
 *Lorebook control right from your SillyTavern chat bar. No more digging through panels mid-RP.*
 
@@ -23,8 +23,8 @@
 
 ## 📦 Installation
 
-1. Unzip `quick-lore.zip`.
-2. Put the `quick-lore` folder in `SillyTavern/data/default-user/extensions/`.
+1. Copy the link to extension section
+   ```https://github.com/decayintime/QuickLore-SillyTavern.git```
 3. Reload SillyTavern and tap the **quill** beside **☰**.
 
 ## 🎮 Usage
