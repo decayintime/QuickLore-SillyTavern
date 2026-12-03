@@ -30,7 +30,7 @@
 1. Open **Extensions → Install Extension** in SillyTavern.
 2. Paste your GitHub repository URL:
    ```text
-   https://github.com/decayintime/QuickLore-SillyTavern
+   https://github.com/decayintime/QuickLore-SillyTavern.git
    ```
 3. Reload SillyTavern and tap **Quick Lore** inside either the chat bar's **Options (`☰`)** menu or **Extensions (`✨`)** menu!
 
